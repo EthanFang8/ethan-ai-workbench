@@ -1,0 +1,51 @@
+/* Real frontend code + real HTTP service in a minimal DOM fixture. Not a browser layout test. */
+const {spawn}=require('node:child_process');
+const {mkdtempSync,rmSync,readFileSync}=require('node:fs');
+const {tmpdir}=require('node:os');
+const {join}=require('node:path');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+(async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'workbench-ui-test-'));
+ const proc=spawn('python',[join(__dirname,'server.py'),'--data',dir,'--port','0','--no-open'],{stdio:['ignore','pipe','pipe']});
+ try{
+  const url=await new Promise((resolve,reject)=>{let s='';const timeout=setTimeout(()=>reject(Error('server start timeout')),5000);proc.stdout.on('data',d=>{s+=d;const m=s.match(/http:\/\/127\.0\.0\.1:\d+\/#([A-Za-z0-9_-]+)/);if(m){clearTimeout(timeout);resolve(m[0])}});proc.on('exit',()=>{clearTimeout(timeout);reject(Error('server exited'))})});
+  const origin=new URL(url).origin, hash=new URL(url).hash;
+  const response=await fetch(origin+'/');assert.equal(response.status,200);assert.ok(response.headers.get('content-security-policy').includes("script-src 'self'"));assert.match(await response.text(),/AI 工作台/);
+  assert.equal((await fetch(origin+'/app.js')).status,200);assert.equal((await fetch(origin+'/style.css')).status,200);
+  const els=new Map(),storage=new Map();
+  const el=id=>{if(!els.has(id))els.set(id,{innerHTML:'',textContent:'',value:'',checked:false,disabled:false,open:false,style:{},addEventListener(){},showModal(){this.open=true},close(){this.open=false}});return els.get(id)};
+  const doc={getElementById:el,querySelectorAll:()=>[],addEventListener(){},activeElement:{}};
+  const ctx=vm.createContext({document:doc,location:{hash,origin},history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},fetch:(p,opt)=>fetch(origin+p,opt),setInterval(){},setTimeout(){},clearTimeout(){},Date,console,Blob,URL,navigator:{}});
+  vm.runInContext(readFileSync(join(__dirname,'web/app.js'),'utf8'),ctx);
+  const run=s=>vm.runInContext(s,ctx);
+  await run('refresh()');assert.match(el('health').textContent,/本机已连接/);assert.match(el('view').innerHTML,/还没有成员/);
+  assert.doesNotMatch(el('view').innerHTML,/研究助手/);
+  await run("change('roster',{},'loaded')");assert.match(el('view').innerHTML,/6/);
+  run('newTask()');assert.ok(el('formDialog').open);
+  el('taskTitle').value='<script>danger</script>';el('detail').value='测试证据';el('mode').value='manual';el('priority').value='high';el('risk').value='publish';el('owner').value='';el('due').value='';el('runAfter').value='';el('approval').checked=false;
+  await run('formCallback()');assert.equal(run('state.tasks.length'),1);assert.match(el('view').innerHTML,/&lt;script&gt;danger&lt;\/script&gt;/);assert.doesNotMatch(el('view').innerHTML,/<script>danger/);
+  const tid=run('state.tasks[0].id');
+  await run('act("copyId",'+JSON.stringify(tid)+')');assert.match(el('formFields').innerHTML,new RegExp(tid));
+  await run('act("dispatch",'+JSON.stringify(tid)+')');assert.equal(run('state.tasks[0].state'),'approval');
+  await run('act("approve",'+JSON.stringify(tid)+')');await run('formCallback()');assert.equal(run('state.tasks[0].state'),'queued');
+  await run('act("manual_start",'+JSON.stringify(tid)+')');assert.equal(run('state.tasks[0].state'),'working');
+  await run('act("manual_result",'+JSON.stringify(tid)+')');el('evidence').value='测试回执';await run('formCallback()');assert.equal(run('state.tasks[0].state'),'review');
+  await run('act("accept",'+JSON.stringify(tid)+')');await run('formCallback()');assert.equal(run('state.tasks[0].state'),'done');
+  run("page='results';render()");assert.match(el('view').innerHTML,/测试回执/);
+  run("const originalTasks=state.tasks;state.tasks=Array.from({length:121},(_,i)=>({...originalTasks[0],id:String(i).padStart(32,'0'),title:'Paging Task '+i}));page='tasks';taskPage=0;search='';filter='all';render()");
+  assert.match(el('view').innerHTML,/共 121 条 · 第 1 \/ 3 页/);
+  assert.match(el('view').innerHTML,/Paging Task 49/);assert.doesNotMatch(el('view').innerHTML,/Paging Task 50/);
+  await run('act("taskNext","")');assert.match(el('filteredTasks').innerHTML,/第 2 \/ 3 页/);assert.match(el('filteredTasks').innerHTML,/Paging Task 50/);
+  el('search').oninput({target:{value:'Paging Task 120'}});assert.match(el('filteredTasks').innerHTML,/共 1 条 · 第 1 \/ 1 页/);
+  run("state.tasks=originalTasks;search='';taskPage=0;render()");
+  run("page='settings';render()");assert.match(el('view').innerHTML,/MCP stdio/);assert.match(el('view').innerHTML,/未实测/);
+  run("download=(name,body)=>{globalThis.template=body}");
+  await run('act("mcpTemplate","")');
+  const config=run("template.mcpServers['ai-workbench']");
+  assert.equal(config.env.EAW_ORIGIN,origin);assert.equal(config.env.EAW_AGENT_TOKEN,'REPLACE_WITH_SCOPED_MEMBER_TOKEN');
+  assert.ok(!JSON.stringify(config).includes(hash.slice(1)));
+  await run('act("shutdown","")');el('exitConfirm').checked=true;await run('formCallback()');assert.match(el('health').textContent,/服务已停止/);assert.equal(storage.has('eaw-admin'),false);
+  console.log('PASS: actual frontend JS to local HTTP API: no false online data, roster, creation, HTML escaping, approval, manual run, evidence, acceptance, archive, connector status and credential-free template, owner-confirmed shutdown, 50-task pagination and global search.');
+ }finally{if(proc.exitCode===null){proc.kill();await new Promise(r=>proc.once('exit',r));}rmSync(dir,{recursive:true,force:true})}
+})().catch(e=>{console.error(e);process.exitCode=1});
