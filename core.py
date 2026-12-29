@@ -1,4 +1,5 @@
 """Local, persistent state. Every write is serialized in a SQLite transaction."""
+import os, tempfile
 import contextlib, sqlite3, threading, time, uuid, hashlib, secrets, json
 from pathlib import Path
 
@@ -21,6 +22,23 @@ def clean(v, key, cap, required=False):
     if required and not v: raise Fault(f'{key}不能为空')
     if len(v)>cap: raise Fault(f'{key}超出{cap}字符')
     return v
+
+def write_checked_copy(source, pending):
+    """Write only to private staging space, never to the published filename."""
+    with contextlib.closing(sqlite3.connect(pending)) as copy:
+        source.backup(copy)
+        # Make the published file self-contained even when the source uses WAL.
+        if copy.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
+            raise Fault('无法完成独立数据库快照', 500)
+        if copy.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+            raise Fault('备份完整性检查失败', 500)
+
+def publish_file(pending, target):
+    """Same-volume, atomic creation without replacing an existing file."""
+    if os.name == 'nt':
+        os.rename(pending, target)
+    else:
+        os.link(pending, target)
 
 class Store:
     def __init__(self,path):
@@ -291,12 +309,10 @@ class Store:
     def backup(self):
         folder=self.path.parent/'backups';folder.mkdir(exist_ok=True)
         target=folder/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]+'.sqlite3')
-        with self.lock:
-            dest=sqlite3.connect(target)
-            try:
-                self.db.backup(dest)
-                if dest.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise Fault('备份完整性检查失败',500)
-            finally:dest.close()
+        with self.lock, tempfile.TemporaryDirectory(dir=folder, prefix='.backup-') as stage:
+            pending = Path(stage) / 'pending.tmp'
+            write_checked_copy(self.db, pending)
+            publish_file(pending, target)
         return {'path':str(target)}
 
     def workspace(self):

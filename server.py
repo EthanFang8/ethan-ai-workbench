@@ -6,7 +6,7 @@ from core import Store,Fault
 from workspace_lock import WorkspaceLock,WorkspaceBusy
 
 HERE=Path(__file__).resolve().parent
-VERSION='0.23-beta10'
+VERSION='0.23-beta11'
 def data_dir():
     if sys.platform=='win32':return Path(os.environ.get('LOCALAPPDATA',Path.home()))/'AI Workbench'
     if sys.platform=='darwin':return Path.home()/'Library'/'Application Support'/'AI Workbench'

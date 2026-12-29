@@ -1,6 +1,6 @@
-import acceptance as app,tempfile
+import acceptance as app,tempfile,subprocess,sys
 from playwright.sync_api import sync_playwright
-with tempfile.TemporaryDirectory() as folder, app.running(folder), sync_playwright() as pw:
+with tempfile.TemporaryDirectory() as folder, app.running(folder) as original, sync_playwright() as pw:
     b=pw.chromium.launch(channel='msedge',headless=True)
     p=b.new_page()
     p.set_default_timeout(4000)
@@ -46,5 +46,26 @@ with tempfile.TemporaryDirectory() as folder, app.running(folder), sync_playwrig
     assert '隔离操作记录' in content
     assert not any(x in content for x in (app.admin,'token_hash','lease_hash'))
     print('Export cancel and contents OK')
+    member = app.api('agents', {'name': 'backup test'})['id']
+    old = app.api('agent-token', {'agent_id': member, 'confirmed': True})['token']
+    task = app.api('tasks', {'title': 'queued test', 'owner': member})
+    app.api('task-action', {'task_id': task['id'], 'action': 'dispatch', 'version': task['version']})
+    p.click('[data-act="backup"]')
+    path = app.Path(p.inner_text('#formFields pre'))
+    assert path.is_file() and path.parent.resolve() == (app.Path(folder) / 'backups').resolve()
+    p.click('#submit')
     assert not errors,errors
     b.close()
+    with tempfile.TemporaryDirectory() as tmp:
+        recovered = app.Path(tmp) / 'recovered'
+        subprocess.run([sys.executable, str(app.root / 'restore_backup.py'), str(path), str(recovered)],
+                       check=True, timeout=15, stdout=subprocess.DEVNULL)
+        # running() keeps one active HTTP endpoint. Shut the original down first.
+        app.api('shutdown', {'confirmed': True})
+        original.wait(timeout=8)
+        with app.running(str(recovered)):
+            state = app.api('state')
+            assert {t['state'] for t in state['tasks']} == {'done', 'blocked'}
+            assert not state['agents'][0]['connected']
+            app.api('worker/claim', {}, old, 401)
+            print('Edge backup, CLI restore, queue hold and old token rejection OK')
