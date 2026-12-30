@@ -54,6 +54,21 @@ with tempfile.TemporaryDirectory() as folder, app.running(folder) as original, s
     path = app.Path(p.inner_text('#formFields pre'))
     assert path.is_file() and path.parent.resolve() == (app.Path(folder) / 'backups').resolve()
     p.click('#submit')
+    # A background renewal must not invalidate a stop dialog already on screen.
+    claim = app.api('worker/claim', {'task_id': task['id']}, old)
+    lease = {'task_id': task['id'], 'lease': claim['lease']}
+    app.api('worker/ack', lease, old)
+    p.click('.nav [data-page="tasks"]')
+    p.click('#refresh')
+    p.click('[data-act="stop"]')
+    p.check('#stopConfirm')
+    app.api('worker/renew', lease, old)
+    p.click('#submit')
+    p.wait_for_selector('#formDialog', state='hidden')
+    held = next(t for t in app.api('state')['tasks'] if t['id'] == task['id'])
+    assert held['state'] == 'blocked'
+    app.api('worker/result', dict(lease, evidence='late'), old, 403)
+    print('Edge stop during renewal and rejected late result OK')
     assert not errors,errors
     b.close()
     with tempfile.TemporaryDirectory() as tmp:

@@ -47,6 +47,27 @@ class WorkerTests(unittest.TestCase):
     def queue(self,title='one',priority='normal'):
         t=self.s.add_task({'title':title,'owner':self.a['id'],'priority':priority});return self.s.action(t['id'],'dispatch',{'version':t['version']})
 
+    def test_renew_does_not_invalidate_stop_confirmation(self):
+        from unittest.mock import patch
+        tid = self.queue()['id']
+        payload = {'lease': self.s.claim(self.token)['lease']}
+        running = self.s.worker_action(self.token, tid, 'ack', payload)
+        with patch('core.now', return_value=running['lease_until'] - 30):
+            renewed = self.s.worker_action(self.token, tid, 'renew', payload)
+        self.assertGreater(renewed['lease_until'], running['lease_until'])
+        stop = {'version': running['version'], 'confirmed_unknown_effect': True}
+        held = self.s.action(tid, 'stop', stop)
+        self.assertEqual(held['state'], 'blocked')
+        with self.assertRaises(Fault):
+            self.s.worker_action(self.token, tid, 'renew', payload)
+        draft = self.s.action(tid, 'resume', {'version': held['version'], 'confirmed_no_external_effect': True})
+        self.s.action(tid, 'dispatch', {'version': draft['version']})
+        new = self.s.claim(self.token)
+        self.s.worker_action(self.token, tid, 'ack', {'lease': new['lease']})
+        with self.assertRaises(Fault) as stale:
+            self.s.action(tid, 'stop', stop)
+        self.assertEqual(stale.exception.status, 409)
+
     def test_no_renew_before_ack(self):
         self.queue()
         c=self.s.claim(self.token)

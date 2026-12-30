@@ -258,8 +258,14 @@ class Store:
             elif action=='result' and st=='working':f={'state':'review','evidence':clean(data.get('evidence',''),'证据',8000,True),'lease_hash':None,'lease_until':None}
             elif action=='block' and st in ('claimed','working'):f={'state':'blocked','reason':clean(data.get('reason',''),'卡点',2000,True),'lease_hash':None,'lease_until':None,'approved':0}
             else:raise Fault('此状态不允许该回执',409)
-            self.update(db,t,f);db.execute('UPDATE agents SET last_seen=? WHERE id=?',(now(),a['id']))
-            if action!='renew':self.event(db,action,tid,a['name'],f.get('state',st))
+            if action == 'renew':
+                # A heartbeat changes the deadline, not the attempt the owner saw.
+                # Keep the state version stable for a pending stop confirmation.
+                db.execute('UPDATE tasks SET lease_until=? WHERE id=?', (f['lease_until'], tid))
+            else:
+                self.update(db, t, f)
+                self.event(db, action, tid, a['name'], f.get('state', st))
+            db.execute('UPDATE agents SET last_seen=? WHERE id=?', (now(), a['id']))
             return self.public_task(self.get(db,tid))
     def import_opc(self,data,commit=False):
         import csv,io

@@ -56,3 +56,52 @@ class BridgeTest(unittest.TestCase):
         self.assertIsNone(replacement.tool('claim_task',{}))
         with self.assertRaises(RuntimeError):b.tool('submit_result',dict(task_id=t['id'],evidence='late'))
         self.assertEqual(self.s.snapshot()['tasks'][0]['state'],'blocked')
+
+    def retry_claim(self):
+        aid = self.s.add_agent({'name': 'retry'})['id']
+        bridge = Bridge(Worker(self.s.issue_token(aid, True), self.server.origin))
+        task = self.s.add_task({'title': 'local retry', 'owner': aid})
+        tid = task['id']
+        self.s.action(tid, 'dispatch', {'version': task['version']})
+        first = bridge.tool('claim_task', {})
+        self.assertNotIn('lease', first)
+        first_args = {'task_id': tid, 'receipt_id': first['receipt_id']}
+        running = bridge.tool('ack_task', first_args)
+        held = self.s.action(tid, 'stop', {'version': running['version'], 'confirmed_unknown_effect': True})
+        draft = self.s.action(tid, 'resume', {'version': held['version'], 'confirmed_no_external_effect': True})
+        self.s.action(tid, 'dispatch', {'version': draft['version']})
+        second = bridge.tool('claim_task', {})
+        self.assertNotIn('lease', second)
+        second_args = {'task_id': tid, 'receipt_id': second['receipt_id']}
+        return bridge, first_args, second_args
+
+    def test_retry_rejects_late_ack(self):
+        bridge, first, second = self.retry_claim()
+        with self.assertRaises((ValueError, RuntimeError)):
+            bridge.tool('ack_task', first)
+        self.assertEqual(self.s.snapshot()['tasks'][0]['state'], 'claimed')
+        self.assertNotEqual(first, second)
+        self.assertNotIn(second['receipt_id'], json.dumps(self.s.snapshot()))
+        self.assertEqual(bridge.tool('ack_task', second)['state'], 'working')
+
+    def test_retry_rejects_late_result(self):
+        bridge, first, second = self.retry_claim()
+        bridge.tool('ack_task', second)
+        with self.assertRaises((ValueError, RuntimeError)):
+            bridge.tool('submit_result', dict(first, evidence='stale'))
+        self.assertEqual(self.s.snapshot()['tasks'][0]['evidence'], '')
+        result = bridge.tool('submit_result', dict(second, evidence='current'))
+        self.assertEqual((result['state'], result['evidence']), ('review', 'current'))
+
+    def test_retry_requires_current_receipt_for_all_actions(self):
+        bridge, first, second = self.retry_claim()
+        with self.assertRaises((ValueError, RuntimeError)):
+            bridge.tool('ack_task', {'task_id': first['task_id']})
+        bridge.tool('ack_task', second)
+        for name, extra in [('renew_task', {}), ('report_blocker', {'reason': 'late'}),
+                            ('submit_result', {'evidence': 'late'})]:
+            for args in [first, {'task_id': first['task_id']}]:
+                with self.assertRaises((ValueError, RuntimeError)):
+                    bridge.tool(name, {**args, **extra})
+        self.assertEqual(bridge.tool('renew_task', second)['state'], 'working')
+        self.assertEqual(bridge.tool('report_blocker', dict(second, reason='local'))['state'], 'blocked')
