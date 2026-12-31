@@ -88,3 +88,14 @@ restore(sys.argv[1], sys.argv[2])
             with self.assertRaises(FileExistsError):
                 restore(backup, dst)
         self.assertEqual(other.read_bytes(), b'unrelated')
+
+    def test_failed_commit_does_not_leave_open_transaction(self):
+        task = self.s.add_task({'title': 'transaction test'})
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.s.tx() as db:
+                # A deferred constraint fails only when the transaction commits.
+                db.execute('PRAGMA defer_foreign_keys=ON')
+                db.execute('UPDATE tasks SET owner=? WHERE id=?', ('missing', task['id']))
+        self.assertFalse(self.s.db.in_transaction)
+        self.assertIsNone(self.s.snapshot()['tasks'][0]['owner'])
+        self.assertEqual(self.s.add_agent({'name': 'after rollback'})['name'], 'after rollback')

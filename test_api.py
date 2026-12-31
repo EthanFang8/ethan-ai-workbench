@@ -1,4 +1,4 @@
-import json, tempfile, threading, unittest, urllib.request, urllib.error
+import json, sqlite3, tempfile, threading, unittest, urllib.request, urllib.error
 from pathlib import Path
 from core import Store
 from server import Server
@@ -91,3 +91,30 @@ class APITests(unittest.TestCase):
     def test_text_validation(self):
         self.assertEqual(self.req('/api/tasks',dict(title='invalid'+chr(0xd800)),self.srv.admin)[0],400)
         self.assertFalse(self.store.snapshot()['tasks'])
+
+    def test_retry_shutdown_after_writer_releases_database(self):
+        admin = self.srv.admin
+        member = self.store.add_agent({'name': 'local worker'})
+        key = self.store.issue_token(member['id'], True)
+        t = self.store.add_task({'owner': member['id'], 'title': 'shutdown retry'})
+        self.store.action(t['id'], 'dispatch', {'version': t['version']})
+        claim = self.store.claim(key)
+        payload = {'task_id': t['id'], 'lease': claim['lease']}
+        self.store.worker_action(key, t['id'], 'ack', payload)
+        self.store.db.execute('PRAGMA busy_timeout=50')
+        other = sqlite3.connect(self.store.path)
+        try:
+            other.execute('BEGIN IMMEDIATE')
+            status, body = self.req('/api/shutdown', {'confirmed': True}, admin)
+        finally:
+            other.close()
+        self.assertFalse(self.srv.closing.is_set())
+        self.assertEqual(status, 503)
+        self.assertNotIn(str(self.store.path), body['error'])
+        self.assertEqual(self.req('/api/state', token=admin)[0], 200)
+        self.assertEqual(self.req('/api/worker/renew', payload, key)[0], 200)
+        status, body = self.req('/api/shutdown', {'confirmed': True}, admin)
+        self.assertEqual((status, body['data']['held']), (200, 1))
+        self.thread.join(timeout=3)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(self.store.snapshot()['tasks'][0]['state'], 'blocked')

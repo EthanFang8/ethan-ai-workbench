@@ -52,7 +52,7 @@ class Bridge:
         if not isinstance(m,dict) or m.get('jsonrpc')!='2.0':return {'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Invalid Request'}}
         method=m.get('method');ident=m.get('id')
         if 'id' not in m:return None
-        if method=='initialize':result={'protocolVersion':'2025-11-25','capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'ai-workbench-local','version':'0.23-beta12'}}
+        if method=='initialize':result={'protocolVersion':'2025-11-25','capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'ai-workbench-local','version':'0.23-beta13'}}
         elif method=='ping':result={}
         elif method=='tools/list':result={'tools':[{'name':n,'description':d,'inputSchema':{'type':'object','properties':p,'required':r,'additionalProperties':False}} for n,(d,p,r) in SCHEMAS.items()]}
         elif method=='tools/call':

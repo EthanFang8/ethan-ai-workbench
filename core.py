@@ -65,9 +65,11 @@ class Store:
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 yield self.db
+                # A failed COMMIT can leave a transaction open on this shared connection.
+                self.db.commit()
             except BaseException:
-                self.db.rollback(); raise
-            else: self.db.commit()
+                self.db.rollback()
+                raise
     def close(self):
         with self.lock:self.db.close()
     @staticmethod

@@ -1,4 +1,4 @@
-import acceptance as app,tempfile,subprocess,sys
+import acceptance as app,tempfile,subprocess,sys,sqlite3,contextlib
 from playwright.sync_api import sync_playwright
 with tempfile.TemporaryDirectory() as folder, app.running(folder) as original, sync_playwright() as pw:
     b=pw.chromium.launch(channel='msedge',headless=True)
@@ -69,15 +69,30 @@ with tempfile.TemporaryDirectory() as folder, app.running(folder) as original, s
     assert held['state'] == 'blocked'
     app.api('worker/result', dict(lease, evidence='late'), old, 403)
     print('Edge stop during renewal and rejected late result OK')
+    # Exercise the real exit dialog with a separate SQLite writer.
+    p.click('.nav [data-page="settings"]')
+    p.click('[data-act="shutdown"]')
+    p.check('#exitConfirm')
+    with contextlib.closing(sqlite3.connect(app.Path(folder) / 'workbench.sqlite3')) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        with p.expect_response('**/api/shutdown', timeout=12000) as response:
+            p.click('#submit')
+        assert response.value.status == 503
+        p.wait_for_selector('#formError', state='visible')
+        assert '退出未完成' in p.inner_text('#formError')
+        assert p.is_checked('#exitConfirm') and p.is_enabled('#submit')
+    assert app.api('state')['tasks']
+    p.click('#submit')
+    p.get_by_text('本机服务已停止', exact=True).wait_for()
+    original.wait(timeout=8)
+    assert original.returncode == 0
+    print('Edge exit conflict, visible error and retry OK')
     assert not errors,errors
     b.close()
     with tempfile.TemporaryDirectory() as tmp:
         recovered = app.Path(tmp) / 'recovered'
         subprocess.run([sys.executable, str(app.root / 'restore_backup.py'), str(path), str(recovered)],
                        check=True, timeout=15, stdout=subprocess.DEVNULL)
-        # running() keeps one active HTTP endpoint. Shut the original down first.
-        app.api('shutdown', {'confirmed': True})
-        original.wait(timeout=8)
         with app.running(str(recovered)):
             state = app.api('state')
             assert {t['state'] for t in state['tasks']} == {'done', 'blocked'}

@@ -1,4 +1,4 @@
-import argparse, json, secrets, sys, os, threading, time, webbrowser, subprocess, socket
+import argparse, json, sqlite3, secrets, sys, os, threading, time, webbrowser, subprocess, socket
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -6,7 +6,7 @@ from core import Store,Fault
 from workspace_lock import WorkspaceLock,WorkspaceBusy
 
 HERE=Path(__file__).resolve().parent
-VERSION='0.23-beta12'
+VERSION='0.23-beta13'
 def data_dir():
     if sys.platform=='win32':return Path(os.environ.get('LOCALAPPDATA',Path.home()))/'AI Workbench'
     if sys.platform=='darwin':return Path.home()/'Library'/'Application Support'/'AI Workbench'
@@ -121,9 +121,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path=='/api/backup':result=s.backup()
         elif path=='/api/shutdown':
             if data.get('confirmed') is not True:raise Fault('需要确认退出工作台')
-            # Freeze active leases while still holding the workspace lock.
+            # The store lock excludes competing requests until both steps finish.
+            # On rollback leave the API available for inspection and a new attempt.
+            try:
+                held = s.recover_interrupted()
+            except sqlite3.Error:
+                raise Fault('退出未完成，服务仍在运行，任务可能继续执行。请检查数据库占用或磁盘空间后重试。', 503) from None
             self.server.closing.set()
-            held=s.recover_interrupted()
             return {'ok':True,'data':{'held':held}}
         elif path=='/api/import-preview':result=s.import_opc(data)
         elif path=='/api/import':

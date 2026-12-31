@@ -41,7 +41,12 @@ function tasks(){return panel('调度队列','<div class="tools"><input aria-lab
 
 function settings(){return panel('连接器','<p class="hintline">当前仅开放本地接单协议和受控 MCP stdio 桥。各第三方 AI 客户端须通过实际兼容性测试才能标记为已支持。每个成员可使用独立令牌通过本机接单接口轮询。接入后必须用真实回执、心跳和交付验证。</p><div class="toolbar-wrap">'+button('设置工作空间','workspace')+' '+button('新增成员','agent')+' '+button('导出工作区 JSON','export')+' '+button('导入任务板 CSV','importPreview')+' '+button('本地数据库备份','backup')+'</div>')+panel('接入状态与配置','<p class="hintline">这是客户端兼容性测试记录，不表示你的账号已经接入。</p><div class="list">'+[['MCP stdio','本地协议测试通过','已验证合成任务的领取、确认、续租和提交。'],['第三方 AI 客户端','本版本未实测','请在隔离工作区自行核对客户端支持情况。'],['普通文本 AI API','本地协议测试通过','可选 OpenAI-compatible 适配脚本：单次明确授权发送文本，只返回待验收成果；未调用真实收费 API。']].map(([n,s,h])=>'<article class="task"><div class="info"><strong>'+esc(n)+'</strong><div class="sub">'+esc(h)+'</div></div><span class="pill">'+esc(s)+'</span></article>').join('')+'</div><p class="hintline">本机连接设置：每个成员在 AI 成员页面独立签发令牌；仅给对应接单端。MCP 配置模板不包含凭据。</p>'+button('下载 MCP 配置模板','mcpTemplate'))+panel('退出与隐私','<p class="hintline">数据仅保存在本机；连接外部 AI 时数据由你授权的客户端处理。退出会冻结正在执行的任务，不自动重试。</p>'+button('退出本机工作台','shutdown'))}
 function render(){if(closed)return;const p=names[page];$('workspaceName').textContent=state.workspace?.name||'我的 AI 工作台';$('crumb').textContent=p[1];$('heading').textContent=p[2];$('description').textContent=p[3];nav();$('view').innerHTML=page==='overview'?overview():page==='tasks'?tasks():page==='agents'?panel('成员管理','<div class="full">'+state.agents.map(agentCard).join('')+'</div>'+(!state.agents.length?empty('新增成员以开始'):'') ,button('＋ 新增成员','agent')+' '+button('载入团队名单','roster')):page==='approvals'?panel('待审批',state.tasks.filter(t=>t.state==='approval').map(approvalCard).join('')||empty('没有待审批任务')):page==='results'?panel('已验收成果',list(state.tasks.filter(t=>t.state==='done')))+panel('等待验收',list(state.tasks.filter(t=>t.state==='review'))):page==='settings'?settings():panel('本地日志',logList(500));document.querySelectorAll('.meter').forEach(el=>{el.style.width=Math.max(0,Math.min(100,Number(el.dataset.progress)))+'%'});if(page==='tasks'){$('search').oninput=e=>{search=e.target.value;taskPage=0;$('filteredTasks').innerHTML=taskPageView()};$('filter').onchange=e=>{filter=e.target.value;taskPage=0;$('filteredTasks').innerHTML=taskPageView()}}}
-function modal(title,desc,fields,callback,submit='确定'){$('formHeading').textContent=title;$('formDesc').textContent=desc;$('formFields').innerHTML=fields;$('submit').textContent=submit;formCallback=callback;$('formDialog').showModal()}
+function clearFormError(){
+ const error=$('formError');
+ error.hidden=true;
+ error.textContent='';
+}
+function modal(title,desc,fields,callback,submit='确定'){clearFormError();$('formHeading').textContent=title;$('formDesc').textContent=desc;$('formFields').innerHTML=fields;$('submit').textContent=submit;formCallback=callback;$('formDialog').showModal()}
 const field=(label,content)=>'<div class="field"><label class="label-line">'+label+'</label>'+content+'</div>';
 const textField=(label,id,placeholder='',required=false)=>field(label,'<input name="'+id+'" id="'+id+'" value="" placeholder="'+esc(placeholder)+'" '+(required?'required':'')+' maxlength="120">');
 const area=(label,id,placeholder='',required=false)=>field(label,'<textarea id="'+id+'" placeholder="'+esc(placeholder)+'" '+(required?'required':'')+' maxlength="8000"></textarea>');
@@ -63,5 +68,24 @@ if(action==='approve')return modal('确认审批','仅确认此任务可排队�
 if(action==='accept')return modal('验收确认','确认下述成果实际达到要求。','<div class="field"><strong>'+esc(t.title)+'</strong><p class="hintline">'+esc(t.evidence)+'</p></div>',()=>send({}),'验收通过');
 return send({})}
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.page){page=b.dataset.page;search='';filter='all';taskPage=0;render()}if(b.dataset.act)act(b.dataset.act,b.dataset.id).catch(()=>{})});
-$('newTask').onclick=newTask;$('refresh').onclick=refresh;$('cancel').onclick=()=>$('formDialog').close();$('closeToken').onclick=()=>{$('tokenValue').textContent='';$('tokenDialog').close()};$('copyToken').onclick=async()=>{try{await navigator.clipboard.writeText($('tokenValue').textContent);notify('已复制')}catch{notify('请手动选择并复制')}};$('tokenDialog').addEventListener('close',()=>$('tokenValue').textContent='');$('form').onsubmit=async e=>{e.preventDefault();if(busy)return;$('submit').disabled=true;try{await formCallback();$('formDialog').close()}catch{}finally{$('submit').disabled=false}};
+$('newTask').onclick=newTask;$('refresh').onclick=refresh;$('cancel').onclick=()=>$('formDialog').close();$('closeToken').onclick=()=>{$('tokenValue').textContent='';$('tokenDialog').close()};$('copyToken').onclick=async()=>{try{await navigator.clipboard.writeText($('tokenValue').textContent);notify('已复制')}catch{notify('请手动选择并复制')}};$('tokenDialog').addEventListener('close',()=>$('tokenValue').textContent='');
+$('form').onsubmit=async e=>{
+ e.preventDefault();
+ if(busy||$('submit').disabled)return;
+ const submit=formCallback,dialog=$('formDialog');
+ clearFormError();
+ $('submit').disabled=true;
+ try{
+  await submit();
+  if(formCallback===submit)dialog.close();
+ }catch(err){
+  if(formCallback!==submit||!dialog.open)return;
+  const error=$('formError');
+  error.textContent=err.message||'操作未完成，请核实状态。';
+  error.hidden=false;
+  error.scrollIntoView({block:'nearest'});
+ }finally{
+  $('submit').disabled=false;
+ }
+};
 render();refresh();setInterval(()=>{if(!busy&&!$('formDialog').open&&!$('tokenDialog').open&&document.activeElement?.id!=='search')refresh()},10000);
