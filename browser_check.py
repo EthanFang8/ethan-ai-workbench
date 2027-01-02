@@ -19,15 +19,38 @@ with tempfile.TemporaryDirectory() as folder, app.running(folder) as original, s
         assert p.evaluate('''[...document.querySelectorAll(".nav button,#newTask,#refresh,.hero button")].every(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})'''),width
     check('mobile')
     p.click('#newTask')
-    p.fill('#taskTitle','本地验收测试')
+    title='跨部门项目进度复核与每月工作简报——'+'X'*50+'第一阶段'
+    p.fill('#taskTitle',title)
     p.select_option('#mode','manual')
     check('dialog')
     p.click('#submit')
     p.wait_for_selector('#formDialog',state='hidden')
     p.wait_for_timeout(300)
     check('created')
-    assert app.api('state')['tasks'][0]['title']=='本地验收测试'
+    assert app.api('state')['tasks'][0]['title']==title
     p.click('.nav [data-page="tasks"]')
+    for width in (320,360,390,414,480,481,540,768,851,1024,1280,390):
+        p.set_viewport_size(dict(width=width,height=844))
+        assert p.locator('.task-title').inner_text().endswith(title)
+        assert p.locator('.task').evaluate("""card=>{
+            const box=card.getBoundingClientRect();
+            const title=card.querySelector('.task-title');
+            const info=card.querySelector('.info').getBoundingClientRect();
+            const actions=card.querySelector('.task-actions').getBoundingClientRect();
+            const inside=[title,...card.querySelectorAll('.task-actions > *')].every(el=>{
+                const r=el.getBoundingClientRect();
+                return r.left>=box.left && r.right<=box.right && el.scrollWidth<=el.clientWidth+1;
+            });
+            const layout=innerWidth<=480 ? actions.top>=info.bottom :
+                innerWidth>=1024 ? actions.left>=info.right : true;
+            return inside && layout && info.width>=Math.min(200,box.width-30) &&
+                box.left>=0 && box.right<=innerWidth && card.scrollWidth<=card.clientWidth;
+        }"""),width
+    p.locator('#search').focus()
+    for selector in ('#filter','[data-act="copyId"]','[data-act="dispatch"]'):
+        p.keyboard.press('Tab')
+        assert p.locator(selector).evaluate("el=>el.matches(':focus-visible') && getComputedStyle(el).outlineStyle!=='none'")
+    print('Edge task card widths and keyboard focus OK')
     for action in ['dispatch','manual_start','manual_result','accept']:
         p.click('[data-act="'+action+'"]')
         if action=='manual_result':p.fill('#evidence','隔离操作记录')

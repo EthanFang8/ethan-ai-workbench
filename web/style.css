@@ -35,3 +35,8 @@ body{background:radial-gradient(ellipse at 94% 12%,#f8dcfa 0%,transparent 42%),r
  .topright .demo{flex-basis:100%}
  .topright button{min-height:42px}
 }
+
+/* Keep task details readable when the actions need a separate row. */
+.task{flex-wrap:wrap}
+.task .info{flex:1 1 16rem}
+.task-actions{max-width:100%;margin-left:auto}
